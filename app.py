@@ -807,17 +807,123 @@ def render_journal_charts(closed_df, wins, losses):
             st.plotly_chart(fig_brk, use_container_width=True)
 
 
+def render_holdings_subtab(open_df, mode_label, is_mf=False):
+    if open_df.empty:
+        st.info(f"सध्या कोणतेही {mode_label} उपलब्ध नाहीत.")
+        return
+
+    df_view = open_df.copy()
+    for col in ("QTY", "ENTRY_PRICE", "CURRENT_CMP", "INVESTED_VALUE", "CURRENT_VALUE", "UNREALIZED_PNL", "RETURN_%"):
+        if col in df_view.columns:
+            df_view[col] = pd.to_numeric(df_view[col], errors="coerce").fillna(0.0)
+
+    tot_inv = round(df_view["INVESTED_VALUE"].sum(), 2)
+    tot_cur = round(df_view["CURRENT_VALUE"].sum(), 2)
+    tot_pnl = round(df_view["UNREALIZED_PNL"].sum(), 2)
+    tot_ret = round((tot_pnl / tot_inv) * 100, 2) if tot_inv > 0 else 0.0
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("एकूण गुंतवणूक (Invested)", f"₹{tot_inv:,.2f}")
+    m2.metric("सद्य बाजार मूल्य (Current)", f"₹{tot_cur:,.2f}")
+    m3.metric("नफा / तोटा (Unrealized P&L)", f"₹{tot_pnl:+,.2f}", f"{tot_ret:+.2f}%")
+    m4.metric("एकूण होल्डिंग्स संख्या", f"{len(df_view)}")
+
+    c_left, c_right = st.columns(2)
+    with c_left:
+        with st.container(border=True):
+            acc_h = df_view.groupby("ACCOUNT_HOLDER", as_index=False)[["INVESTED_VALUE", "CURRENT_VALUE"]].sum()
+            acc_melt = acc_h.melt(id_vars="ACCOUNT_HOLDER", value_vars=["INVESTED_VALUE", "CURRENT_VALUE"], var_name="Type", value_name="Amount")
+            acc_melt["Type"] = acc_melt["Type"].replace({"INVESTED_VALUE": "Invested (₹)", "CURRENT_VALUE": "Current Value (₹)"})
+            fig_acc_h = px.bar(
+                acc_melt, x="ACCOUNT_HOLDER", y="Amount", color="Type", barmode="group",
+                title=f"👥 खातेधारकानुसार {mode_label} (Invested vs Current ₹)",
+                color_discrete_map={"Invested (₹)": "#3498DB", "Current Value (₹)": "#00A86B"}
+            )
+            fig_acc_h.update_layout(height=350, margin=dict(l=10, r=10, t=45, b=10))
+            st.plotly_chart(fig_acc_h, use_container_width=True)
+
+    with c_right:
+        with st.container(border=True):
+            name_col = "COMPANY_NAME" if is_mf else "SYMBOL"
+            top_h = df_view.groupby(name_col, as_index=False)["CURRENT_VALUE"].sum().sort_values("CURRENT_VALUE", ascending=False).head(10)
+            fig_pie_h = px.pie(
+                top_h, values="CURRENT_VALUE", names=name_col, hole=0.5,
+                title=f"🥧 टॉप १० {mode_label} वाटप (Current Value ₹)"
+            )
+            fig_pie_h.update_traces(textinfo="percent+label")
+            fig_pie_h.update_layout(height=350, showlegend=False, margin=dict(l=10, r=10, t=45, b=10))
+            st.plotly_chart(fig_pie_h, use_container_width=True)
+
+    # खातेधारक व ब्रोकरनुसार सारांश तक्ता
+    sum_rows = []
+    for (h_name, brk), grp in df_view.groupby(["ACCOUNT_HOLDER", "BROKER"]):
+        inv_s = round(grp["INVESTED_VALUE"].sum(), 2)
+        cur_s = round(grp["CURRENT_VALUE"].sum(), 2)
+        pnl_s = round(grp["UNREALIZED_PNL"].sum(), 2)
+        ret_s = round((pnl_s / inv_s) * 100, 2) if inv_s > 0 else 0.0
+        sum_rows.append({
+            "Account Holder": h_name,
+            "Broker": brk,
+            "Count": len(grp),
+            "Invested (₹)": inv_s,
+            "Current Value (₹)": cur_s,
+            "Unrealized P&L (₹)": pnl_s,
+            "Return %": ret_s
+        })
+    sum_df = pd.DataFrame(sum_rows)
+    if not sum_df.empty:
+        tot_row = pd.DataFrame([{
+            "Account Holder": "TOTAL",
+            "Broker": "-",
+            "Count": int(sum_df["Count"].sum()),
+            "Invested (₹)": tot_inv,
+            "Current Value (₹)": tot_cur,
+            "Unrealized P&L (₹)": tot_pnl,
+            "Return %": tot_ret
+        }])
+        sum_df = pd.concat([sum_df, tot_row], ignore_index=True)
+
+    st.subheader(f"📊 खातेधारक व ब्रोकरनुसार {mode_label} सारांश")
+    st.dataframe(
+        sum_df,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "Invested (₹)": st.column_config.NumberColumn(format="₹%.2f"),
+            "Current Value (₹)": st.column_config.NumberColumn(format="₹%.2f"),
+            "Unrealized P&L (₹)": st.column_config.NumberColumn(format="₹%.2f"),
+            "Return %": st.column_config.NumberColumn(format="%.2f%%"),
+        }
+    )
+
+    st.subheader(f"📋 सर्व {mode_label} सविस्तर यादी")
+    disp_cols = [c for c in ["ACCOUNT_HOLDER", "BROKER", "ENTRY_DATE", "SYMBOL", "COMPANY_NAME", "QTY", "ENTRY_PRICE", "CURRENT_CMP", "INVESTED_VALUE", "CURRENT_VALUE", "UNREALIZED_PNL", "RETURN_%"] if c in df_view.columns]
+    st.dataframe(
+        df_view[disp_cols],
+        use_container_width=True,
+        hide_index=True,
+        height=500,
+        column_config={
+            "QTY": st.column_config.NumberColumn("Units / Qty", format="%.4f" if is_mf else "%.0f"),
+            "ENTRY_PRICE": st.column_config.NumberColumn("Avg Buy (₹)", format="₹%.2f"),
+            "CURRENT_CMP": st.column_config.NumberColumn("Current NAV/CMP (₹)", format="₹%.2f"),
+            "INVESTED_VALUE": st.column_config.NumberColumn("Invested (₹)", format="₹%.2f"),
+            "CURRENT_VALUE": st.column_config.NumberColumn("Current Value (₹)", format="₹%.2f"),
+            "UNREALIZED_PNL": st.column_config.NumberColumn("Unrealized P&L (₹)", format="₹%.2f"),
+            "RETURN_%": st.column_config.NumberColumn("Return %", format="%.2f%%"),
+        }
+    )
 def render_tab4_journal(tab4):
     with tab4:
         j_col1, j_col2 = st.columns((5, 1))
-        j_col1.subheader("🏆 एकत्रित ट्रेड जर्नल व इंटरॲक्टिव्ह डॅशबोर्ड")
+        j_col1.subheader("🏆 एकत्रित ट्रेड जर्नल व पोर्टफोलिओ डॅशबोर्ड")
 
         app_pin = str(st.secrets.get("JOURNAL_PASSWORD", "1234")).strip()
         if "journal_unlocked" not in st.session_state:
             st.session_state["journal_unlocked"] = False
 
         if not st.session_state["journal_unlocked"]:
-            st.info("🔒 हा विभाग खाजगी आहे. सर्व खातेधारकांचा नफा-तोटा पाहण्यासाठी पासवर्ड/PIN टाका.")
+            st.info("🔒 हा विभाग खाजगी आहे. सर्व खातेधारकांचा नफा-तोटा व होल्डिंग्स पाहण्यासाठी पासवर्ड/PIN टाका.")
             with st.form("journal_login_form"):
                 entered_pin = st.text_input("पासवर्ड / PIN टाका", type="password")
                 submitted = st.form_submit_button("🔓 अनलॉक करा (Unlock)")
@@ -829,7 +935,6 @@ def render_tab4_journal(tab4):
                         st.error("❌ चुकीचा पासवर्ड! Streamlit Secrets मधील JOURNAL_PASSWORD तपासा.")
             return
 
-
         if j_col2.button("🔒 लॉक करा", key="lock_journal_btn", use_container_width=True):
             st.session_state["journal_unlocked"] = False
             st.rerun()
@@ -839,41 +944,68 @@ def render_tab4_journal(tab4):
             st.info(j_err)
             return
 
-        if sheets_data and "All_Trades_Journal" in sheets_data:
-            all_df = sheets_data["All_Trades_Journal"].copy()
+        if not sheets_data or "All_Trades_Journal" not in sheets_data:
+            st.warning("Master_Trade_Journal.xlsx मध्ये डेटा उपलब्ध नाही.")
+            return
 
-            f1, f2, f3 = st.columns(3)
-            holders = ["सर्व (All)"] + sorted(all_df["ACCOUNT_HOLDER"].dropna().unique().tolist())
-            brokers = ["सर्व (All)"] + sorted(all_df["BROKER"].dropna().unique().tolist())
-            segments = ["सर्व (All)"] + sorted(all_df["SEGMENT"].dropna().unique().tolist())
+        all_df = sheets_data["All_Trades_Journal"].copy()
+        open_all_df = sheets_data.get("Open_Holdings", pd.DataFrame()).copy()
 
-            sel_holder = f1.selectbox("👤 खातेधारक (Account Holder)", holders)
-            sel_broker = f2.selectbox("🏦 ब्रोकर (Broker)", brokers)
-            sel_seg = f3.selectbox("📊 सेगमेंट (Intraday / Swing)", segments)
+        # खातेधारक आणि ब्रोकर फिल्टर (सर्व तिन्ही उप-टॅब्ससाठी एकत्र काम करेल)
+        f1, f2, f3 = st.columns(3)
+        all_holders = set(all_df["ACCOUNT_HOLDER"].dropna().unique().tolist())
+        all_brokers = set(all_df["BROKER"].dropna().unique().tolist())
+        if not open_all_df.empty:
+            all_holders.update(open_all_df["ACCOUNT_HOLDER"].dropna().unique().tolist())
+            all_brokers.update(open_all_df["BROKER"].dropna().unique().tolist())
 
-            filtered_df = all_df.copy()
-            if sel_holder != "सर्व (All)":
-                filtered_df = filtered_df[filtered_df["ACCOUNT_HOLDER"] == sel_holder]
-            if sel_broker != "सर्व (All)":
-                filtered_df = filtered_df[filtered_df["BROKER"] == sel_broker]
-            if sel_seg != "सर्व (All)":
-                filtered_df = filtered_df[filtered_df["SEGMENT"] == sel_seg]
+        holders = ["सर्व (All)"] + sorted(list(all_holders))
+        brokers = ["सर्व (All)"] + sorted(list(all_brokers))
+        segments = ["सर्व (All)"] + sorted(all_df["SEGMENT"].dropna().unique().tolist())
 
+        sel_holder = f1.selectbox("👤 खातेधारक (Account Holder)", holders, key="j_holder")
+        sel_broker = f2.selectbox("🏦 ब्रोकर (Broker)", brokers, key="j_broker")
+        sel_seg = f3.selectbox("📊 सेगमेंट (Closed Trades साठी)", segments, key="j_seg")
+
+        filtered_df = all_df.copy()
+        filtered_open = open_all_df.copy()
+
+        if sel_holder != "सर्व (All)":
+            filtered_df = filtered_df[filtered_df["ACCOUNT_HOLDER"] == sel_holder]
+            if not filtered_open.empty:
+                filtered_open = filtered_open[filtered_open["ACCOUNT_HOLDER"] == sel_holder]
+        if sel_broker != "सर्व (All)":
+            filtered_df = filtered_df[filtered_df["BROKER"] == sel_broker]
+            if not filtered_open.empty:
+                filtered_open = filtered_open[filtered_open["BROKER"] == sel_broker]
+        if sel_seg != "सर्व (All)":
+            filtered_df = filtered_df[filtered_df["SEGMENT"] == sel_seg]
+
+        eq_open_df = filtered_open[filtered_open["SEGMENT"] != "Mutual Fund"].copy() if not filtered_open.empty and "SEGMENT" in filtered_open.columns else pd.DataFrame()
+        mf_open_df = filtered_open[filtered_open["SEGMENT"] == "Mutual Fund"].copy() if not filtered_open.empty and "SEGMENT" in filtered_open.columns else pd.DataFrame()
+
+        sub_closed, sub_eq, sub_mf = st.tabs([
+            f"📊 Closed Trades & P&L ({len(filtered_df)})",
+            f"📈 Open Equity Holdings ({len(eq_open_df)})",
+            f"💰 Mutual Funds Portfolio ({len(mf_open_df)})"
+        ])
+
+        with sub_closed:
             closed_df = filtered_df[filtered_df["STATUS"].isin(["WIN", "LOSS"])].copy()
-            open_cnt = len(filtered_df[filtered_df["STATUS"] == "OPEN"])
-
             tot_trades = len(closed_df)
             wins = len(closed_df[closed_df["STATUS"] == "WIN"])
             losses = len(closed_df[closed_df["STATUS"] == "LOSS"])
             win_rate = round((wins / tot_trades) * 100, 1) if tot_trades > 0 else 0.0
             net_pnl = round(closed_df["NET_PNL"].sum(), 2) if tot_trades > 0 else 0.0
             tot_charges = round(closed_df["CHARGES_TAX"].sum(), 2) if tot_trades > 0 else 0.0
+            tot_inv_closed = (closed_df["ENTRY_PRICE"] * closed_df["QTY"]).sum() if tot_trades > 0 else 0.0
+            perf_roi = round((net_pnl / tot_inv_closed) * 100, 2) if tot_inv_closed > 0 else 0.0
 
             k1, k2, k3, k4 = st.columns(4)
-            k1.metric("निव्वळ नफा (Net P&L)", f"₹{net_pnl:,.2f}")
+            k1.metric("निव्वळ नफा (Net P&L)", f"₹{net_pnl:,.2f}", f"Performance: {perf_roi:+.2f}%")
             k2.metric("Win Rate %", f"{win_rate}%", f"{wins}W / {losses}L")
             k3.metric("कर व ब्रोकरेज", f"₹{tot_charges:,.2f}")
-            k4.metric("चालू ट्रेड्स (OPEN)", f"{open_cnt}")
+            k4.metric("एकूण बंद ट्रेड्स", f"{tot_trades}")
 
             if not closed_df.empty:
                 render_journal_charts(closed_df, wins, losses)
@@ -929,7 +1061,7 @@ def render_tab4_journal(tab4):
                 st.subheader("🏦 ब्रोकरनुसार कामगिरी (TOTAL सह)")
                 st.dataframe(build_dynamic_summary(closed_df, "BROKER", "Broker"), use_container_width=True, hide_index=True, column_config=summary_col_cfg)
 
-            st.subheader("📋 सर्व ट्रेड्सची यादी (Detailed Trades)")
+            st.subheader("📋 सर्व बंद ट्रेड्सची यादी (Detailed Closed Trades)")
             st.dataframe(
                 filtered_df,
                 use_container_width=True,
@@ -946,7 +1078,12 @@ def render_tab4_journal(tab4):
                 }
             )
 
-@st.cache_data(ttl=1800)
+        with sub_eq:
+            render_holdings_subtab(eq_open_df, "Open Equity Holdings", is_mf=False)
+
+        with sub_mf:
+            render_holdings_subtab(mf_open_df, "Mutual Funds", is_mf=True)
+
 def build_price_volume_matrix(symbols_tuple, company_map, industry_map):
     """२०२५ पासूनचा सरासरी व्हॉल्यूम, २०-दिवस व्हॉल्यूम आणि किमतीतील बदलाचा डेटा तयार करणे"""
     rows = []
