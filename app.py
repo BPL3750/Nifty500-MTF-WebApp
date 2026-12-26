@@ -132,31 +132,30 @@ if os.path.exists(MARGIN_FILE):
                         })
                     break
             if stocks:
-                break
-
+                break        
         # Nifty 500 बाहेरील सर्व NSE शेअर्स (Margin फाईलमधून) जोडणे
-        other_nse_syms = sorted(list((set(dhan_margins.keys()) | set(zerodha_margins.keys())) - nifty_syms_set))
-        for sym in other_nse_syms:
-            if sym and not sym.startswith("DUMMY"):
-                c_name = company_names.get(sym, sym)
-                stocks.append({
-                    "Symbol": sym,
-                    "Company": c_name,
-                    "Industry": "Non-Nifty 500 NSE",
-                    "Index_Tag": "Other NSE",
-                    "Dhan_MTF": dhan_margins.get(sym, 35.0),
-                    "Zerodha_MTF": zerodha_margins.get(sym, 35.0),
-                    "MIS": 20.0,
-                })
+    other_nse_syms = sorted(list((set(dhan_margins.keys()) | set(zerodha_margins.keys())) - nifty_syms_set))
+    for sym in other_nse_syms:
+        if sym and not sym.startswith("DUMMY"):
+            c_name = company_names.get(sym, sym)
+            stocks.append({
+                "Symbol": sym,
+                "Company": c_name,
+                "Industry": "Non-Nifty 500 NSE",
+                "Index_Tag": "Other NSE",
+                "Dhan_MTF": dhan_margins.get(sym, 35.0),
+                "Zerodha_MTF": zerodha_margins.get(sym, 35.0),
+                "MIS": 20.0,
+            })
 
+    df_res = pd.DataFrame(stocks)
+    if not df_res.empty:
+        # फक्त Nifty 500 शेअर्सची Live CMP एकत्र आणणे (इतर शेअर्सची निवडल्यावर लाईव्ह येईल)
+        n500_syms = tuple(df_res[df_res["Index_Tag"] == "Nifty 500"]["Symbol"].tolist())
+        live_map = fetch_all_live_prices(n500_syms)
+        df_res["Live_CMP"] = df_res["Symbol"].map(live_map).fillna(0.0)
+    return df_res
 
-        df_res = pd.DataFrame(stocks)
-        if not df_res.empty:
-            # फक्त Nifty 500 शेअर्सची Live CMP एकत्र आणणे (इतर शेअर्सची निवडल्यावर लाईव्ह येईल)
-            n500_syms = tuple(df_res[df_res["Index_Tag"] == "Nifty 500"]["Symbol"].tolist())
-            live_map = fetch_all_live_prices(n500_syms)
-            df_res["Live_CMP"] = df_res["Symbol"].map(live_map).fillna(0.0)
-        return df_res
 
 
 import re
