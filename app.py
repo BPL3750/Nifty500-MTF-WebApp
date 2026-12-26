@@ -67,26 +67,36 @@ def load_stocks_and_margins():
     stocks = []
     dhan_margins = {}
     zerodha_margins = {}
+    company_names = {}
     nifty_syms_set = set()
 
-    if os.path.exists(MARGIN_FILE):
-        xl_m = pd.ExcelFile(MARGIN_FILE)
-        for s in xl_m.sheet_names:
-            raw_df = pd.read_excel(xl_m, sheet_name=s, header=None, dtype=str)
-            for idx, row in raw_df.iterrows():
-                vals = [str(x).strip() if pd.notna(x) else "" for x in row.tolist()]
-                if "Symbol / Scrip Name" in vals and "Margin Requirement User's Funds (in %)" in vals:
-                    si = vals.index("Symbol / Scrip Name")
-                    mi = vals.index("Margin Requirement User's Funds (in %)")
-                    for _, r in raw_df.iloc[idx + 1:].iterrows():
-                        rv = [str(x).strip() if pd.notna(x) else "" for x in r.tolist()]
-                        if len(rv) > max(si, mi) and rv[si]:
-                            sym_clean = rv[si].upper().replace("-EQ", "").strip()
-                            try:
-                                if sym_clean not in dhan_margins:
-                                    dhan_margins[sym_clean] = float(rv[mi])
-                            except ValueError:
-                                pass
+if os.path.exists(MARGIN_FILE):
+    xl_m = pd.ExcelFile(MARGIN_FILE)
+    for s in xl_m.sheet_names:
+        raw_df = pd.read_excel(xl_m, sheet_name=s, header=None, dtype=str)
+        for idx, row in raw_df.iterrows():
+            vals = [str(x).strip() if pd.notna(x) else "" for x in row.tolist()]
+            if "Symbol / Scrip Name" in vals and "Margin Requirement User's Funds (in %)" in vals:
+                si = vals.index("Symbol / Scrip Name")
+                mi = vals.index("Margin Requirement User's Funds (in %)")
+                for _, r in raw_df.iloc[idx + 1:].iterrows():
+                    rv = [str(x).strip() if pd.notna(x) else "" for x in r.tolist()]
+                    if len(rv) > max(si, mi) and rv[si]:
+                        sym_clean = rv[si].upper().replace("-EQ", "").strip()
+                        try:
+                            if sym_clean not in dhan_margins:
+                                dhan_margins[sym_clean] = float(rv[mi])
+                            
+                            # जर फाईलमध्ये कंपनीचे नाव असेल तर ते जतन करणे
+                            for col_name in ("Company Name", "Security Name", "Name", "Instrument Name"):
+                                if col_name in vals:
+                                    ci = vals.index(col_name)
+                                    if len(rv) > ci and rv[ci] and sym_clean not in company_names:
+                                        company_names[sym_clean] = rv[ci]
+                        except ValueError:
+                            pass
+
+
                 elif "tradingsymbol" in vals and "margin" in vals:
                     si = vals.index("tradingsymbol")
                     mi = vals.index("margin")
@@ -130,15 +140,17 @@ def load_stocks_and_margins():
     other_nse_syms = sorted(list((set(dhan_margins.keys()) | set(zerodha_margins.keys())) - nifty_syms_set))
     for sym in other_nse_syms:
         if sym and not sym.startswith("DUMMY"):
+            c_name = company_names.get(sym, sym)
             stocks.append({
                 "Symbol": sym,
-                "Company": f"{sym} (Other NSE)",
+                "Company": c_name,
                 "Industry": "Non-Nifty 500 NSE",
                 "Index_Tag": "Other NSE",
                 "Dhan_MTF": dhan_margins.get(sym, 35.0),
                 "Zerodha_MTF": zerodha_margins.get(sym, 35.0),
                 "MIS": 20.0,
             })
+
 
     df_res = pd.DataFrame(stocks)
     if not df_res.empty:
@@ -348,9 +360,24 @@ def render_tab1_calculator(df_stocks):
     product = col_p.selectbox("प्रॉडक्ट प्रकार", ["MTF Swing", "MIS Intraday"])
 
     c_s1, c_s2 = st.columns([3, 1])
-    symbols = df_stocks["Symbol"].tolist()
-    default_idx = symbols.index("RELIANCE") if "RELIANCE" in symbols else 0
-    selected_sym = c_s1.selectbox(f"🔍 कोणताही NSE शेअर निवडा ({len(symbols)} शेअर्स उपलब्ध)", symbols, index=default_idx)
+
+    # ड्रॉपडाऊनसाठी 'SYMBOL — Company Name' लेबल तयार करणे
+    df_stocks = df_stocks.copy()
+    df_stocks["Display_Label"] = df_stocks.apply(
+        lambda r: f"{r['Symbol']} — {r['Company']}" if str(r["Company"]).strip().upper() != str(r["Symbol"]).strip().upper() else str(r["Symbol"]),
+        axis=1
+    )
+
+    display_options = df_stocks["Display_Label"].tolist()
+    label_to_sym = dict(zip(df_stocks["Display_Label"], df_stocks["Symbol"]))
+
+    default_idx = next((i for i, lbl in enumerate(display_options) if lbl.startswith("RELIANCE —")), 0)
+    selected_label = c_s1.selectbox(
+        f"🔍 कंपनीचे नाव किंवा Symbol शोधा ({len(display_options)} शेअर्स उपलब्ध)",
+        display_options,
+        index=default_idx
+    )
+    selected_sym = label_to_sym[selected_label]
     custom_sym = c_s2.text_input("किंवा नवीन Symbol टाईप करा", value="").strip().upper()
 
     active_sym = custom_sym if custom_sym else selected_sym
