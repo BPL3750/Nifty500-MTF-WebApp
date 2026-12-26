@@ -95,9 +95,7 @@ if os.path.exists(MARGIN_FILE):
                                         company_names[sym_clean] = rv[ci]
                         except ValueError:
                             pass
-
-
-                elif "tradingsymbol" in vals and "margin" in vals:
+            elif "tradingsymbol" in vals and "margin" in vals:
                     si = vals.index("tradingsymbol")
                     mi = vals.index("margin")
                     for _, r in raw_df.iloc[idx + 1:].iterrows():
