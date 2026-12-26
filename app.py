@@ -70,32 +70,30 @@ def load_stocks_and_margins():
     company_names = {}
     nifty_syms_set = set()
 
-if os.path.exists(MARGIN_FILE):
-    xl_m = pd.ExcelFile(MARGIN_FILE)
-    for s in xl_m.sheet_names:
-        raw_df = pd.read_excel(xl_m, sheet_name=s, header=None, dtype=str)
-        for idx, row in raw_df.iterrows():
-            vals = [str(x).strip() if pd.notna(x) else "" for x in row.tolist()]
-            if "Symbol / Scrip Name" in vals and "Margin Requirement User's Funds (in %)" in vals:
-                si = vals.index("Symbol / Scrip Name")
-                mi = vals.index("Margin Requirement User's Funds (in %)")
-                for _, r in raw_df.iloc[idx + 1:].iterrows():
-                    rv = [str(x).strip() if pd.notna(x) else "" for x in r.tolist()]
-                    if len(rv) > max(si, mi) and rv[si]:
-                        sym_clean = rv[si].upper().replace("-EQ", "").strip()
-                        try:
-                            if sym_clean not in dhan_margins:
-                                dhan_margins[sym_clean] = float(rv[mi])
-                            
-                            # जर फाईलमध्ये कंपनीचे नाव असेल तर ते जतन करणे
-                            for col_name in ("Company Name", "Security Name", "Name", "Instrument Name"):
-                                if col_name in vals:
-                                    ci = vals.index(col_name)
-                                    if len(rv) > ci and rv[ci] and sym_clean not in company_names:
-                                        company_names[sym_clean] = rv[ci]
-                        except ValueError:
-                            pass
-            elif "tradingsymbol" in vals and "margin" in vals:
+    if os.path.exists(MARGIN_FILE):
+        xl_m = pd.ExcelFile(MARGIN_FILE)
+        for s in xl_m.sheet_names:
+            raw_df = pd.read_excel(xl_m, sheet_name=s, header=None, dtype=str)
+            for idx, row in raw_df.iterrows():
+                vals = [str(x).strip() if pd.notna(x) else "" for x in row.tolist()]
+                if "Symbol / Scrip Name" in vals and "Margin Requirement User's Funds (in %)" in vals:
+                    si = vals.index("Symbol / Scrip Name")
+                    mi = vals.index("Margin Requirement User's Funds (in %)")
+                    for _, r in raw_df.iloc[idx + 1:].iterrows():
+                        rv = [str(x).strip() if pd.notna(x) else "" for x in r.tolist()]
+                        if len(rv) > max(si, mi) and rv[si]:
+                            sym_clean = rv[si].upper().replace("-EQ", "").strip()
+                            try:
+                                if sym_clean not in dhan_margins:
+                                    dhan_margins[sym_clean] = float(rv[mi])
+                                    for col_name in ("Company Name", "Security Name", "Name", "Instrument Name"):
+                                        if col_name in vals:
+                                            ci = vals.index(col_name)
+                                            if len(rv) > ci and rv[ci] and sym_clean not in company_names:
+                                                company_names[sym_clean] = rv[ci]
+                            except ValueError:
+                                pass
+                elif "tradingsymbol" in vals and "margin" in vals:
                     si = vals.index("tradingsymbol")
                     mi = vals.index("margin")
                     for _, r in raw_df.iloc[idx + 1:].iterrows():
@@ -132,8 +130,8 @@ if os.path.exists(MARGIN_FILE):
                         })
                     break
             if stocks:
-                break        
-        # Nifty 500 बाहेरील सर्व NSE शेअर्स (Margin फाईलमधून) जोडणे
+                break
+
     other_nse_syms = sorted(list((set(dhan_margins.keys()) | set(zerodha_margins.keys())) - nifty_syms_set))
     for sym in other_nse_syms:
         if sym and not sym.startswith("DUMMY"):
@@ -150,12 +148,10 @@ if os.path.exists(MARGIN_FILE):
 
     df_res = pd.DataFrame(stocks)
     if not df_res.empty:
-        # फक्त Nifty 500 शेअर्सची Live CMP एकत्र आणणे (इतर शेअर्सची निवडल्यावर लाईव्ह येईल)
         n500_syms = tuple(df_res[df_res["Index_Tag"] == "Nifty 500"]["Symbol"].tolist())
         live_map = fetch_all_live_prices(n500_syms)
         df_res["Live_CMP"] = df_res["Symbol"].map(live_map).fillna(0.0)
     return df_res
-
 
 
 import re
