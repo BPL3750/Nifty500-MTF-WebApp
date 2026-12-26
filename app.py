@@ -48,11 +48,26 @@ def fetch_all_live_prices(symbols_tuple):
         pass
     return prices
 
+@st.cache_data(ttl=300)
+def fetch_single_stock_details(symbol):
+    """Nifty 500 बाहेरील शेअर निवडल्यास त्याचे नाव, सेक्टर आणि Live CMP आणणे"""
+    try:
+        t = yf.Ticker(f"{symbol}.NS")
+        hist = t.history(period="2d")
+        cmp_v = round(float(hist["Close"].iloc[-1]), 2) if not hist.empty else 0.0
+        info = t.info or {}
+        comp = info.get("longName") or info.get("shortName") or symbol
+        ind = info.get("sector") or info.get("industry") or "All-NSE Equity"
+        return cmp_v, comp, ind
+    except Exception:
+        return 0.0, symbol, "All-NSE Equity"
+
 @st.cache_data(ttl=3600)
 def load_stocks_and_margins():
     stocks = []
     dhan_margins = {}
     zerodha_margins = {}
+    nifty_syms_set = set()
 
     if os.path.exists(MARGIN_FILE):
         xl_m = pd.ExcelFile(MARGIN_FILE)
@@ -66,19 +81,21 @@ def load_stocks_and_margins():
                     for _, r in raw_df.iloc[idx + 1:].iterrows():
                         rv = [str(x).strip() if pd.notna(x) else "" for x in r.tolist()]
                         if len(rv) > max(si, mi) and rv[si]:
+                            sym_clean = rv[si].upper().replace("-EQ", "").strip()
                             try:
-                                if rv[si] not in dhan_margins:
-                                    dhan_margins[rv[si]] = float(rv[mi])
+                                if sym_clean not in dhan_margins:
+                                    dhan_margins[sym_clean] = float(rv[mi])
                             except ValueError:
                                 pass
-                elif "tradingsymbol" in vals and "margin" in vals and "isin" in vals:
+                elif "tradingsymbol" in vals and "margin" in vals:
                     si = vals.index("tradingsymbol")
                     mi = vals.index("margin")
                     for _, r in raw_df.iloc[idx + 1:].iterrows():
                         rv = [str(x).strip() if pd.notna(x) else "" for x in r.tolist()]
                         if len(rv) > max(si, mi) and rv[si]:
+                            sym_clean = rv[si].upper().replace("-EQ", "").strip()
                             try:
-                                zerodha_margins[rv[si]] = float(rv[mi])
+                                zerodha_margins[sym_clean] = float(rv[mi])
                             except ValueError:
                                 pass
 
@@ -93,12 +110,14 @@ def load_stocks_and_margins():
                     sub.columns = vals
                     sub = sub[sub["Symbol"].notna() & (sub["Symbol"].str.strip() != "")]
                     for _, r in sub.iterrows():
-                        sym = str(r["Symbol"]).strip()
+                        sym = str(r["Symbol"]).strip().upper()
                         ser = str(r.get("Series", "EQ")).strip()
+                        nifty_syms_set.add(sym)
                         stocks.append({
                             "Symbol": sym,
                             "Company": str(r["Company Name"]).strip(),
                             "Industry": str(r["Industry"]).strip(),
+                            "Index_Tag": "Nifty 500",
                             "Dhan_MTF": 100.0 if ser == "BE" else dhan_margins.get(sym, 30.0),
                             "Zerodha_MTF": 100.0 if ser == "BE" else zerodha_margins.get(sym, 30.0),
                             "MIS": 100.0 if ser == "BE" else 20.0,
@@ -107,11 +126,28 @@ def load_stocks_and_margins():
             if stocks:
                 break
 
+    # Nifty 500 बाहेरील सर्व NSE शेअर्स (Margin फाईलमधून) जोडणे
+    other_nse_syms = sorted(list((set(dhan_margins.keys()) | set(zerodha_margins.keys())) - nifty_syms_set))
+    for sym in other_nse_syms:
+        if sym and not sym.startswith("DUMMY"):
+            stocks.append({
+                "Symbol": sym,
+                "Company": f"{sym} (Other NSE)",
+                "Industry": "Non-Nifty 500 NSE",
+                "Index_Tag": "Other NSE",
+                "Dhan_MTF": dhan_margins.get(sym, 35.0),
+                "Zerodha_MTF": zerodha_margins.get(sym, 35.0),
+                "MIS": 20.0,
+            })
+
     df_res = pd.DataFrame(stocks)
     if not df_res.empty:
-        live_map = fetch_all_live_prices(tuple(df_res["Symbol"].tolist()))
+        # फक्त Nifty 500 शेअर्सची Live CMP एकत्र आणणे (इतर शेअर्सची निवडल्यावर लाईव्ह येईल)
+        n500_syms = tuple(df_res[df_res["Index_Tag"] == "Nifty 500"]["Symbol"].tolist())
+        live_map = fetch_all_live_prices(n500_syms)
         df_res["Live_CMP"] = df_res["Symbol"].map(live_map).fillna(0.0)
     return df_res
+
 
 import re
 from datetime import datetime
@@ -311,14 +347,39 @@ def render_tab1_calculator(df_stocks):
     broker = col_b.selectbox("ब्रोकर निवडा", ["Dhan", "Zerodha"])
     product = col_p.selectbox("प्रॉडक्ट प्रकार", ["MTF Swing", "MIS Intraday"])
 
+    c_s1, c_s2 = st.columns([3, 1])
     symbols = df_stocks["Symbol"].tolist()
     default_idx = symbols.index("RELIANCE") if "RELIANCE" in symbols else 0
-    selected_sym = st.selectbox("🔍 Nifty 500 शेअर निवडा (टाईप करून शोधा)", symbols, index=default_idx)
+    selected_sym = c_s1.selectbox(f"🔍 कोणताही NSE शेअर निवडा ({len(symbols)} शेअर्स उपलब्ध)", symbols, index=default_idx)
+    custom_sym = c_s2.text_input("किंवा नवीन Symbol टाईप करा", value="").strip().upper()
 
-    stock_row = df_stocks[df_stocks["Symbol"] == selected_sym].to_dict("records").pop(0)
-    live_cmp = float(stock_row.get("Live_CMP", 0.0))
+    active_sym = custom_sym if custom_sym else selected_sym
+    match_df = df_stocks[df_stocks["Symbol"] == active_sym]
 
-    st.info(f"**{stock_row['Company']}** ({stock_row['Industry']}) | लाइव्ह भाव: **₹{live_cmp:,.2f}**")
+    if not match_df.empty:
+        stock_row = match_df.to_dict("records").pop(0)
+        live_cmp = float(stock_row.get("Live_CMP", 0.0))
+        comp_name = stock_row["Company"]
+        ind_name = stock_row["Industry"]
+        dhan_m = stock_row["MIS"] if product == "MIS Intraday" else stock_row["Dhan_MTF"]
+        zero_m = stock_row["MIS"] if product == "MIS Intraday" else stock_row["Zerodha_MTF"]
+
+        # जर हा शेअर Nifty 500 बाहेरील असेल, तर त्याचा ताजा Live CMP आणि नाव लगेच आणणे
+        if live_cmp <= 0 or stock_row.get("Index_Tag") == "Other NSE":
+            fetched_cmp, fetched_comp, fetched_ind = fetch_single_stock_details(active_sym)
+            if fetched_cmp > 0:
+                live_cmp = fetched_cmp
+            if fetched_comp != active_sym:
+                comp_name = fetched_comp
+            if fetched_ind != "All-NSE Equity":
+                ind_name = fetched_ind
+    else:
+        live_cmp, comp_name, ind_name = fetch_single_stock_details(active_sym)
+        dhan_m = 20.0 if product == "MIS Intraday" else 35.0
+        zero_m = 20.0 if product == "MIS Intraday" else 35.0
+
+    st.info(f"**{comp_name}** ({ind_name}) | लाइव्ह भाव: **₹{live_cmp:,.2f}** | Dhan MTF: **{dhan_m}%** | Zerodha MTF: **{zero_m}%**")
+
 
     c1, c2 = st.columns(2)
     capital = c1.number_input("तुमचे भांडवल (₹)", min_value=1000.0, value=10000.0, step=1000.0)
@@ -333,9 +394,6 @@ def render_tab1_calculator(df_stocks):
     t1 = c5.number_input("Target 1 (50% Book ₹)", min_value=1.0, value=round(float(default_entry) * 1.05, 2), step=1.0)
     t2 = c6.number_input("Target 2 (Final ₹)", min_value=1.0, value=round(float(default_entry) * 1.10, 2), step=1.0)
     days = c7.number_input("होल्डिंग दिवस", min_value=0, max_value=365, value=10 if product == "MTF Swing" else 0)
-
-    dhan_m = stock_row["MIS"] if product == "MIS Intraday" else stock_row["Dhan_MTF"]
-    zero_m = stock_row["MIS"] if product == "MIS Intraday" else stock_row["Zerodha_MTF"]
 
     res_dhan = calculate_trade("Dhan", product, capital, entry, sl, t1, t2, days, risk_pct, dhan_m)
     res_zero = calculate_trade("Zerodha", product, capital, entry, sl, t1, t2, days, risk_pct, zero_m)
@@ -1356,7 +1414,7 @@ def render_app():
     render_tab2_and_tab3(tab2, tab6, df_stocks)
     render_chart_scanner_tab(tab3, "breakout", "📈 Breakouts Scanner & Live Charts (Full Market Scan)")
     render_chart_scanner_tab(tab4, "trendline", "📐 Auto Trendline Analysis & Charts")
-    render_price_volume_tab(tab5, df_stocks)
+    render_price_volume_tab(tab5, df_stocks[df_stocks["Index_Tag"] == "Nifty 500"])
     render_tab4_journal(tab7)
 
 
