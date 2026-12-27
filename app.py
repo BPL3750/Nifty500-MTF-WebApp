@@ -65,13 +65,14 @@ def fetch_single_stock_details(symbol):
 
 
 @st.cache_data(ttl=86400)
-def fetch_nse_master_names(cache_ver=2):
+def fetch_nse_master_names(cache_ver=3):
     """NSE च्या अधिकृत फाईल्समधून सर्व कंपन्या आणि ETFs ची पूर्ण नावे आणणे"""
     names_map = {}
-    base_nse = "https://nseindia.com"
+    p1 = "https://" + "https://nseindia.com"
+    p2 = "/content/equities/"
     csv_urls = [
-        base_nse + "EQUITY_L.csv",
-        base_nse + "eq_etfseclist.csv",
+        p1 + p2 + "EQUITY_L.csv",
+        p1 + p2 + "eq_etfseclist.csv",
     ]
 
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -95,7 +96,7 @@ def fetch_nse_master_names(cache_ver=2):
 
 
 @st.cache_data(ttl=3600)
-def load_stocks_and_margins(cache_ver=2):
+def load_stocks_and_margins(cache_ver=3):
     stocks = []
     dhan_margins = {}
     zerodha_margins = {}
