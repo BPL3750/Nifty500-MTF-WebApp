@@ -65,24 +65,27 @@ def fetch_single_stock_details(symbol):
 
 
 @st.cache_data(ttl=86400)
-def fetch_nse_master_names():
+def fetch_nse_master_names(cache_ver=2):
     """NSE च्या अधिकृत फाईल्समधून सर्व कंपन्या आणि ETFs ची पूर्ण नावे आणणे"""
     names_map = {}
-    urls = [
-        "https://nseindia.com",
-        "https://nseindia.com",
+    base_nse = "https://nseindia.com"
+    csv_urls = [
+        base_nse + "EQUITY_L.csv",
+        base_nse + "eq_etfseclist.csv",
     ]
+
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-    for url in urls:
+    for u in csv_urls:
         try:
-            resp = requests.get(url, headers=headers, timeout=10)
+            resp = requests.get(u, headers=headers, timeout=10)
             if resp.status_code == 200:
                 df_eq = pd.read_csv(io.StringIO(resp.text))
                 df_eq.columns = [c.strip().upper() for c in df_eq.columns]
-                name_col = next((c for c in ("NAME OF COMPANY", "SECURITY NAME", "UNDERLYING") if c in df_eq.columns), None)
-                if "SYMBOL" in df_eq.columns and name_col:
+                sym_col = next((c for c in ("SYMBOL", "SCRIP") if c in df_eq.columns), None)
+                name_col = next((c for c in ("NAME OF COMPANY", "SECURITY NAME", "UNDERLYING", "NAME") if c in df_eq.columns), None)
+                if sym_col and name_col:
                     for _, r in df_eq.iterrows():
-                        s = str(r["SYMBOL"]).strip().upper()
+                        s = str(r[sym_col]).strip().upper()
                         n = str(r[name_col]).strip()
                         if s and n and n != "nan" and s not in names_map:
                             names_map[s] = n
@@ -90,8 +93,9 @@ def fetch_nse_master_names():
             pass
     return names_map
 
+
 @st.cache_data(ttl=3600)
-def load_stocks_and_margins():
+def load_stocks_and_margins(cache_ver=2):
     stocks = []
     dhan_margins = {}
     zerodha_margins = {}
