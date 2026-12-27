@@ -181,6 +181,12 @@ def load_stocks_and_margins(cache_ver=4):
             "Zerodha_MTF": zerodha_margins.get(sym, 35.0),
             "MIS": 20.0,
         })
+    df_res = pd.DataFrame(stocks)
+    if not df_res.empty:
+        n500_syms = tuple(df_res[df_res["Index_Tag"] == "Nifty 500"]["Symbol"].tolist())
+        live_map = fetch_all_live_prices(n500_syms)
+        df_res["Live_CMP"] = df_res["Symbol"].map(live_map).fillna(0.0)
+    return df_res
 
 import re
 from datetime import datetime
