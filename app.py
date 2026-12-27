@@ -10,6 +10,8 @@ import yfinance as yf
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
+from concurrent.futures import ThreadPoolExecutor
+
 
 st.set_page_config(page_title="Nifty 500 MTF & MIS Pro", page_icon="📈", layout="wide")
 
@@ -65,44 +67,42 @@ def fetch_single_stock_details(symbol):
 
 
 @st.cache_data(ttl=86400)
-def fetch_nse_master_names(cache_ver=3):
-    """NSE च्या अधिकृत फाईल्समधून सर्व कंपन्या आणि ETFs ची पूर्ण नावे आणणे"""
+def fetch_nse_master_names(symbols_tuple, cache_ver=4):
+    """Yahoo Finance API द्वारे सर्व NSE शेअर्स आणि ETFs ची पूर्ण नावे जलदगतीने आणणे"""
     names_map = {}
-    p1 = "https://" + "https://nseindia.com"
-    p2 = "/content/equities/"
-    csv_urls = [
-        p1 + p2 + "EQUITY_L.csv",
-        p1 + p2 + "eq_etfseclist.csv",
-    ]
+    headers = {"User-Agent": "Mozilla/5.0"}
 
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-    for u in csv_urls:
+    def get_one_name(sym):
         try:
-            resp = requests.get(u, headers=headers, timeout=10)
-            if resp.status_code == 200:
-                df_eq = pd.read_csv(io.StringIO(resp.text))
-                df_eq.columns = [c.strip().upper() for c in df_eq.columns]
-                sym_col = next((c for c in ("SYMBOL", "SCRIP") if c in df_eq.columns), None)
-                name_col = next((c for c in ("NAME OF COMPANY", "SECURITY NAME", "UNDERLYING", "NAME") if c in df_eq.columns), None)
-                if sym_col and name_col:
-                    for _, r in df_eq.iterrows():
-                        s = str(r[sym_col]).strip().upper()
-                        n = str(r[name_col]).strip()
-                        if s and n and n != "nan" and s not in names_map:
-                            names_map[s] = n
+            host = "query2.finance." + "yahoo.com"
+            path = "/v1/finance/search?q="
+            url = f"https://{host}{path}{sym}.NS&quotesCount=1&newsCount=0"
+            r = requests.get(url, headers=headers, timeout=4)
+            if r.status_code == 200:
+                quotes = r.json().get("quotes", [])
+                if quotes:
+                    q_name = quotes[0].get("longname") or quotes[0].get("shortname")
+                    if q_name:
+                        return sym, q_name.strip()
         except Exception:
             pass
+        return sym, None
+
+    with ThreadPoolExecutor(max_workers=25) as ex:
+        for s, n in ex.map(get_one_name, symbols_tuple):
+            if n:
+                names_map[s] = n
     return names_map
 
 
 @st.cache_data(ttl=3600)
-def load_stocks_and_margins(cache_ver=3):
+def load_stocks_and_margins(cache_ver=4):
     stocks = []
     dhan_margins = {}
     zerodha_margins = {}
     company_names = {}
     nifty_syms_set = set()
-    nse_master_names = fetch_nse_master_names()
+
 
     if os.path.exists(MARGIN_FILE):
         xl_m = pd.ExcelFile(MARGIN_FILE)
@@ -167,26 +167,20 @@ def load_stocks_and_margins(cache_ver=3):
                 break
 
     other_nse_syms = sorted(list((set(dhan_margins.keys()) | set(zerodha_margins.keys())) - nifty_syms_set))
-    for sym in other_nse_syms:
-        if sym and not sym.startswith("DUMMY"):
-            c_name = company_names.get(sym) or nse_master_names.get(sym) or sym
-            stocks.append({
-                "Symbol": sym,
-                "Company": c_name,
-                "Industry": "Non-Nifty 500 NSE",
-                "Index_Tag": "Other NSE",
-                "Dhan_MTF": dhan_margins.get(sym, 35.0),
-                "Zerodha_MTF": zerodha_margins.get(sym, 35.0),
-                "MIS": 20.0,
-            })
+    clean_other_syms = [s for s in other_nse_syms if s and not s.startswith("DUMMY")]
+    nse_master_names = fetch_nse_master_names(tuple(clean_other_syms), cache_ver=4)
 
-    df_res = pd.DataFrame(stocks)
-    if not df_res.empty:
-        n500_syms = tuple(df_res[df_res["Index_Tag"] == "Nifty 500"]["Symbol"].tolist())
-        live_map = fetch_all_live_prices(n500_syms)
-        df_res["Live_CMP"] = df_res["Symbol"].map(live_map).fillna(0.0)
-    return df_res
-
+    for sym in clean_other_syms:
+        c_name = company_names.get(sym) or nse_master_names.get(sym) or sym
+        stocks.append({
+            "Symbol": sym,
+            "Company": c_name,
+            "Industry": "Non-Nifty 500 NSE",
+            "Index_Tag": "Other NSE",
+            "Dhan_MTF": dhan_margins.get(sym, 35.0),
+            "Zerodha_MTF": zerodha_margins.get(sym, 35.0),
+            "MIS": 20.0,
+        })
 
 import re
 from datetime import datetime
