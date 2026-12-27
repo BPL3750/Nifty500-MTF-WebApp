@@ -2,6 +2,7 @@
 import os
 import io
 import json
+import requests
 import pandas as pd
 import streamlit as st
 import plotly.express as px
@@ -62,6 +63,29 @@ def fetch_single_stock_details(symbol):
     except Exception:
         return 0.0, symbol, "All-NSE Equity"
 
+
+@st.cache_data(ttl=86400)
+def fetch_nse_master_names():
+    """NSE च्या अधिकृत EQUITY_L.csv फाईलमधून सर्व कंपन्यांची पूर्ण नावे आणणे"""
+    names_map = {}
+    url = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    try:
+        resp = requests.get(url, headers=headers, timeout=10)
+        if resp.status_code == 200:
+            df_eq = pd.read_csv(io.StringIO(resp.text))
+            df_eq.columns = [c.strip().upper() for c in df_eq.columns]
+            if "SYMBOL" in df_eq.columns and "NAME OF COMPANY" in df_eq.columns:
+                for _, r in df_eq.iterrows():
+                    s = str(r["SYMBOL"]).strip().upper()
+                    n = str(r["NAME OF COMPANY"]).strip()
+                    if s and n and n != "nan":
+                        names_map[s] = n
+    except Exception:
+        pass
+    return names_map
+
+
 @st.cache_data(ttl=3600)
 def load_stocks_and_margins():
     stocks = []
@@ -69,6 +93,7 @@ def load_stocks_and_margins():
     zerodha_margins = {}
     company_names = {}
     nifty_syms_set = set()
+    nse_master_names = fetch_nse_master_names()
 
     if os.path.exists(MARGIN_FILE):
         xl_m = pd.ExcelFile(MARGIN_FILE)
@@ -135,7 +160,7 @@ def load_stocks_and_margins():
     other_nse_syms = sorted(list((set(dhan_margins.keys()) | set(zerodha_margins.keys())) - nifty_syms_set))
     for sym in other_nse_syms:
         if sym and not sym.startswith("DUMMY"):
-            c_name = company_names.get(sym, sym)
+            c_name = company_names.get(sym) or nse_master_names.get(sym) or sym
             stocks.append({
                 "Symbol": sym,
                 "Company": c_name,
